@@ -1,13 +1,14 @@
 # ScreenOff
 
 Power off your monitors from Linux without locking the session or disconnecting
-the displays. Move the mouse or press a key to turn them back on.
+the displays. They stay off when you touch the mouse or keyboard; run
+`screen-off` again to turn them back on.
 
 It sends the power command to the monitor itself (DDC/CI, through `ddcutil`),
 rather than only cutting the video signal as `xset dpms force off` does.
 
-> **Your PC will not lock itself while the screens are off.** Anyone who moves
-> the mouse gets into your session. Lock it yourself if that matters.
+> **Your PC will not lock itself while the screens are off.** The
+> keyboard and mouse still work too, so keys and clicks go to your open apps.
 
 ## Requirements
 
@@ -34,17 +35,20 @@ and add a udev rule that lets the logged-in user control the monitors.
 ## Use
 
 ```
-screen-off              # all monitors off after 1 second
+screen-off              # all monitors off after 1 second; run again to turn on
 screen-off 5            # wait 5 seconds first
 screen-off -m DP-2      # only one monitor (names as shown by xrandr)
+screen-off -w           # also turn on at any key press or mouse movement
 screen-off --on         # turn the monitors back on
 ```
 
 Try one monitor first with `-m`, so you still have a working screen if it does
 not wake. If a monitor stays dark, press its power button.
 
-For a hotkey, add a custom keyboard shortcut that runs
-`/home/YOUR_USER/.local/bin/screen-off`.
+A hotkey is the easiest way to turn the monitors back on, since you can't see the
+screen. Add a custom keyboard shortcut that runs
+`/home/YOUR_USER/.local/bin/screen-off`; the same keys then switch them off and on.
+If you started it in a terminal, Ctrl+C there also turns them on.
 
 ## Uninstall
 

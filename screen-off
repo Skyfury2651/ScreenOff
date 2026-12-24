@@ -1,13 +1,16 @@
 #!/usr/bin/python3
 """Power off the monitors themselves (DDC/CI) without locking or disconnecting.
 
-Any key press or mouse movement powers them back on. While they are off, the
-session's idle timer is inhibited so the automatic screen lock can't kick in.
+They stay off when the mouse or keyboard is used. Run screen-off again (best from
+a hotkey), or press Ctrl+C where it is running, to power them back on. While they
+are off, the session's idle timer is inhibited so the automatic screen lock can't
+kick in.
 
 Needs ddcutil and /etc/udev/rules.d/60-screen-off-ddc.rules.
 """
 import argparse
 import ctypes
+import fcntl
 import glob
 import os
 import signal
@@ -23,6 +26,7 @@ from gi.repository import Gio, GLib
 
 INHIBIT_IDLE = 8
 POWER_ON, POWER_OFF = 1, 4
+BUTTON_CHECK_SECONDS = 10
 
 
 class XScreenSaverInfo(ctypes.Structure):
@@ -93,6 +97,48 @@ def set_all(monitors, value):
         return list(pool.map(lambda m: set_power(m, value), monitors.items()))
 
 
+def take_lock():
+    """Return (lock file, None), or (None, pid) if screen-off is already running."""
+    path = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or os.path.expanduser("~"),
+                        ".screen-off.lock")
+    lock = open(path, "a+")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        # A held-down hotkey repeats: don't let that undo the first press.
+        if time.time() - os.path.getmtime(path) < 2:
+            sys.exit("screen-off: already starting")
+        lock.seek(0)
+        return None, int(lock.read())
+    lock.truncate(0)
+    lock.write(str(os.getpid()))
+    lock.flush()
+    return lock, None
+
+
+def is_off(bus):
+    """False only if the monitor clearly says it is on (e.g. its button was used)."""
+    r = ddc(bus, "getvcp", "d6")
+    return not (r and f"sl=0x{POWER_ON:02x}" in r.stdout)
+
+
+def wait_until_wanted(monitors, idle):
+    """Return on input (if idle is given) or once every monitor is on again."""
+    last = idle.ms() if idle else 0
+    next_check = time.monotonic() + BUTTON_CHECK_SECONDS
+    while True:
+        time.sleep(0.2)
+        if idle:
+            now = idle.ms()
+            if now < last:
+                return
+            last = now
+        if time.monotonic() >= next_check:
+            if not any([is_off(bus) for bus in monitors.values()]):
+                return
+            next_check = time.monotonic() + BUTTON_CHECK_SECONDS
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -100,6 +146,8 @@ def main():
                    help="seconds to wait first (default 1)")
     p.add_argument("-m", "--monitor", action="append",
                    help="only this monitor, e.g. DP-2 (repeatable)")
+    p.add_argument("-w", "--wake-on-input", action="store_true",
+                   help="also power on at any key press or mouse movement")
     p.add_argument("--on", action="store_true", help="just power the monitors on")
     args = p.parse_args()
     if not 0 <= args.delay <= 3600:
@@ -113,6 +161,10 @@ def main():
         monitors = {m: monitors[m] for m in args.monitor}
     if not monitors:
         sys.exit("screen-off: no connected monitor found")
+    lock, running = take_lock()
+    if running:
+        os.kill(running, signal.SIGTERM)  # it powers its monitors on and exits
+        return
     if args.on:
         sys.exit(0 if all(set_all(monitors, POWER_ON)) else 1)
 
@@ -128,18 +180,19 @@ def main():
     except GLib.Error as e:
         print(f"screen-off: could not block the idle lock: {e.message}", file=sys.stderr)
 
-    idle = IdleTimer()
+    idle = IdleTimer() if args.wake_on_input else None
     for s in (signal.SIGTERM, signal.SIGHUP):
-        signal.signal(s, lambda *_: sys.exit(1))
+        signal.signal(s, lambda *_: sys.exit(0))
     time.sleep(args.delay)
-    last = idle.ms()
     try:
         if not any(set_all(monitors, POWER_OFF)):
             sys.exit(1)
-        while (now := idle.ms()) >= last:
-            last = now
-            time.sleep(0.2)
+        wait_until_wanted(monitors, idle)
     finally:
+        # Nothing may interrupt turning the monitors back on.
+        for s in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+            signal.signal(s, signal.SIG_IGN)
+        subprocess.run(["xset", "dpms", "force", "on"])
         set_all(monitors, POWER_ON)
 
 
