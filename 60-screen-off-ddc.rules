@@ -1,0 +1,3 @@
+# Let the logged-in local user control monitors over DDC/CI (screen-off script)
+SUBSYSTEM=="i2c-dev", KERNEL=="i2c-[0-9]*", ATTR{name}=="i915 gmbus*", TAG+="uaccess"
+SUBSYSTEM=="i2c-dev", KERNEL=="i2c-[0-9]*", ATTR{name}=="AUX *", TAG+="uaccess"

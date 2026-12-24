@@ -1,0 +1,150 @@
+#!/usr/bin/python3
+"""Power off the monitors themselves (DDC/CI) without locking or disconnecting.
+
+Any key press or mouse movement powers them back on. While they are off, the
+session's idle timer is inhibited so the automatic screen lock can't kick in.
+
+Needs ddcutil and /etc/udev/rules.d/60-screen-off-ddc.rules.
+"""
+import argparse
+import ctypes
+import glob
+import os
+import signal
+import subprocess
+import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
+
+import gi
+
+gi.require_version("Gio", "2.0")
+from gi.repository import Gio, GLib
+
+INHIBIT_IDLE = 8
+POWER_ON, POWER_OFF = 1, 4
+
+
+class XScreenSaverInfo(ctypes.Structure):
+    _fields_ = [("window", ctypes.c_ulong), ("state", ctypes.c_int),
+                ("kind", ctypes.c_int), ("til_or_since", ctypes.c_ulong),
+                ("idle", ctypes.c_ulong), ("event_mask", ctypes.c_ulong)]
+
+
+class IdleTimer:
+    """Milliseconds since the last key press or mouse movement."""
+
+    def __init__(self):
+        self.x11 = ctypes.CDLL("libX11.so.6")
+        self.xss = ctypes.CDLL("libXss.so.1")
+        self.x11.XOpenDisplay.restype = ctypes.c_void_p
+        self.x11.XDefaultRootWindow.argtypes = [ctypes.c_void_p]
+        self.x11.XDefaultRootWindow.restype = ctypes.c_ulong
+        self.xss.XScreenSaverQueryInfo.argtypes = [
+            ctypes.c_void_p, ctypes.c_ulong, ctypes.POINTER(XScreenSaverInfo)]
+        self.display = self.x11.XOpenDisplay(None)
+        if not self.display:
+            sys.exit("screen-off: cannot reach the X display")
+        self.root = self.x11.XDefaultRootWindow(self.display)
+        self.info = XScreenSaverInfo()
+
+    def ms(self):
+        if not self.xss.XScreenSaverQueryInfo(self.display, self.root, ctypes.byref(self.info)):
+            sys.exit("screen-off: cannot read the idle time")
+        return self.info.idle
+
+
+def find_monitors():
+    """Connected monitors as {name as shown by xrandr: i2c bus number}."""
+    found = {}
+    for path in glob.glob("/sys/class/drm/card*-*"):
+        with open(path + "/status") as f:
+            if f.read().strip() != "connected" or not os.path.exists(path + "/ddc"):
+                continue
+        name = os.path.basename(path).split("-", 1)[1].replace("-A-", "-")
+        found[name] = os.path.basename(os.path.realpath(path + "/ddc")).split("-")[1]
+    return found
+
+
+def ddc(bus, *args):
+    try:
+        return subprocess.run(["ddcutil", "--bus", bus, *args],
+                              capture_output=True, text=True, timeout=10)
+    except subprocess.TimeoutExpired:
+        return None
+
+
+def set_power(item, value):
+    """Set one monitor's power, checking it and retrying. True on success."""
+    name, bus = item
+    for _ in range(4):
+        ddc(bus, "--noverify", "setvcp", "d6", str(value))
+        time.sleep(1.5)
+        r = ddc(bus, "getvcp", "d6")
+        if r and f"sl=0x{value:02x}" in r.stdout:
+            return True
+    print(f"screen-off: {name} did not confirm power {'on' if value == POWER_ON else 'off'}",
+          file=sys.stderr)
+    return False
+
+
+def set_all(monitors, value):
+    with ThreadPoolExecutor(len(monitors)) as pool:
+        return list(pool.map(lambda m: set_power(m, value), monitors.items()))
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__,
+                                formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("delay", nargs="?", type=float, default=1.0,
+                   help="seconds to wait first (default 1)")
+    p.add_argument("-m", "--monitor", action="append",
+                   help="only this monitor, e.g. DP-2 (repeatable)")
+    p.add_argument("--on", action="store_true", help="just power the monitors on")
+    args = p.parse_args()
+    if not 0 <= args.delay <= 3600:
+        p.error("delay must be from 0 to 3600 seconds")
+
+    monitors = find_monitors()
+    if args.monitor:
+        unknown = [m for m in args.monitor if m not in monitors]
+        if unknown:
+            p.error(f"unknown monitor {', '.join(unknown)}; connected: {', '.join(monitors)}")
+        monitors = {m: monitors[m] for m in args.monitor}
+    if not monitors:
+        sys.exit("screen-off: no connected monitor found")
+    if args.on:
+        sys.exit(0 if all(set_all(monitors, POWER_ON)) else 1)
+
+    # The inhibitor lasts as long as this D-Bus connection, so it is always
+    # released when the script ends, even if it is killed.
+    bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+    try:
+        bus.call_sync(
+            "org.gnome.SessionManager", "/org/gnome/SessionManager",
+            "org.gnome.SessionManager", "Inhibit",
+            GLib.Variant("(susu)", ("screen-off", 0, "Monitors off, no lock", INHIBIT_IDLE)),
+            None, Gio.DBusCallFlags.NONE, 5000, None)
+    except GLib.Error as e:
+        print(f"screen-off: could not block the idle lock: {e.message}", file=sys.stderr)
+
+    idle = IdleTimer()
+    for s in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(s, lambda *_: sys.exit(1))
+    time.sleep(args.delay)
+    last = idle.ms()
+    try:
+        if not any(set_all(monitors, POWER_OFF)):
+            sys.exit(1)
+        while (now := idle.ms()) >= last:
+            last = now
+            time.sleep(0.2)
+    finally:
+        set_all(monitors, POWER_ON)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except KeyboardInterrupt:
+        pass
