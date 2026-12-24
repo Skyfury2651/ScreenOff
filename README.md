@@ -17,14 +17,8 @@ rather than only cutting the video signal as `xset dpms force off` does.
 - A monitor that supports DDC/CI power control. Some have to have DDC/CI enabled
   in their own menu, and some only wake with their power button.
 
-## Tested monitors
-
-| Monitor | Graphics | Desktop | Result |
-| --- | --- | --- | --- |
-| AOC 24B2W1G5 | Intel | Cinnamon (X11) | Works |
-
-Other models might not work: each monitor decides which power commands it accepts
-and whether it can be woken again. See [Contributing](#contributing) to add yours.
+Not every model works. See the [tested monitors](TESTED_MONITORS.md), and please add
+yours.
 
 ## Install
 
@@ -86,16 +80,8 @@ turns the monitors on.
 
 ## Contributing
 
-Everyone is welcome to open a pull request, for fixes, features or a monitor you
-have tested. A model that does not work is just as useful to know about.
-
-To add your monitor:
-
-1. Run `screen-off list` to see its name and model.
-2. Run `screen-off -m NAME`, check that it goes dark, and wake it with your combo.
-3. Add a row to [Tested monitors](#tested-monitors) with the result, such as
-   "Works" or "Turns off, but only wakes with its power button", and open a pull
-   request.
+Everyone is welcome to open a pull request, for fixes, features or a
+[monitor you have tested](TESTED_MONITORS.md#add-your-monitor).
 
 ## Uninstall
 
@@ -103,3 +89,7 @@ To add your monitor:
 rm -rf ~/.local/bin/screen-off ~/.config/screen-off
 sudo rm /etc/udev/rules.d/60-screen-off-ddc.rules /etc/modules-load.d/screen-off.conf
 ```
+
+## License
+
+[MIT](LICENSE)
