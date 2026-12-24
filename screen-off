@@ -17,7 +17,10 @@ import re
 import signal
 import subprocess
 import sys
+import tarfile
+import tempfile
 import time
+import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
 import gi
@@ -25,6 +28,7 @@ import gi
 gi.require_version("Gio", "2.0")
 from gi.repository import Gio, GLib
 
+ARCHIVE = "https://github.com/Skyfury2651/ScreenOff/archive/refs/heads/main.tar.gz"
 INHIBIT_IDLE = 8
 POWER_ON, POWER_OFF = 1, 4
 BUTTON_CHECK_SECONDS = 10
@@ -279,13 +283,39 @@ def list_monitors(monitors):
         print(f"{name:<{widths[0]}}  {model:<{widths[1]}}  {state}")
 
 
+def upgrade():
+    """Install the latest version from GitHub, if it differs from this one."""
+    me = os.path.realpath(__file__)
+    if os.path.exists(os.path.join(os.path.dirname(me), ".git")):
+        sys.exit("screen-off: this copy is in a git folder; run 'git pull' and ./install.sh there")
+    with tempfile.TemporaryDirectory() as tmp:
+        archive = os.path.join(tmp, "archive.tar.gz")
+        try:
+            with urllib.request.urlopen(ARCHIVE, timeout=30) as r, open(archive, "wb") as f:
+                f.write(r.read())
+            with tarfile.open(archive) as t:
+                t.extractall(tmp, filter="data")
+            new = glob.glob(os.path.join(tmp, "*", "screen-off"))[0]
+        except (OSError, tarfile.TarError, IndexError) as e:
+            sys.exit(f"screen-off: could not download the latest version: {e}")
+        with open(new, "rb") as a, open(me, "rb") as b:
+            if a.read() == b.read():
+                print("screen-off is already up to date.")
+                return
+        installer = os.path.join(os.path.dirname(new), "install.sh")
+        if subprocess.run(["bash", installer]).returncode:
+            sys.exit("screen-off: the upgrade failed")
+        print("Upgraded to the latest version.")
+
+
 def delay_or_command(text):
-    if text in ("list", "combo"):
+    if text in ("list", "combo", "upgrade"):
         return text
     try:
         return float(text)
     except ValueError:
-        raise argparse.ArgumentTypeError(f"'{text}' is not a number of seconds, 'list' or 'combo'")
+        raise argparse.ArgumentTypeError(f"'{text}' is not a number of seconds, 'list', 'combo' "
+                                         "or 'upgrade'")
 
 
 def take_lock():
@@ -346,9 +376,10 @@ def main():
     p = argparse.ArgumentParser(description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("delay", nargs="?", type=delay_or_command, default=1.0,
-                   metavar="DELAY|list|combo",
+                   metavar="DELAY|list|combo|upgrade",
                    help="seconds to wait first (default 1), 'list' to show the monitors, "
-                        "or 'combo' to show or set the wake combo")
+                        "'combo' to show or set the wake combo, or 'upgrade' to get the "
+                        "latest version")
     p.add_argument("keys", nargs="?", metavar="KEYS",
                    help="with 'combo': 'listen' to press the new combo, or type it, "
                         "e.g. ctrl+alt+o")
@@ -367,6 +398,8 @@ def main():
             save_combo(args.keys)
         print(f"Wake combo: {load_combo()}")
         return
+    if args.delay == "upgrade":
+        return upgrade()
     if args.delay != "list" and not 0 <= args.delay <= 3600:
         p.error("delay must be from 0 to 3600 seconds")
 

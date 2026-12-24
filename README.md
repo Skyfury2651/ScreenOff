@@ -24,13 +24,28 @@ Developed on Cinnamon with two AOC 24B2XH monitors. Other setups are untested.
 For Ubuntu, Debian and Linux Mint:
 
 ```
+curl -fsSL https://raw.githubusercontent.com/Skyfury2651/ScreenOff/main/install.sh | bash
+```
+
+Run it as your normal user, not with `sudo`. It asks for `sudo` itself to install
+packages, load the `i2c-dev` module at boot, and add a udev rule that lets the
+logged-in user control the monitors. You can read
+[install.sh](install.sh) first, or install from a clone:
+
+```
 git clone https://github.com/Skyfury2651/ScreenOff.git
 cd ScreenOff
 ./install.sh
 ```
 
-The installer uses `sudo` to install packages, load the `i2c-dev` module at boot,
-and add a udev rule that lets the logged-in user control the monitors.
+## Upgrade
+
+```
+screen-off upgrade
+```
+
+This installs the latest version from GitHub and keeps your wake combo. Versions
+from before this command existed need the curl line above once.
 
 ## Use
 
