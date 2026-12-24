@@ -1,10 +1,10 @@
 #!/usr/bin/python3
 """Power off the monitors themselves (DDC/CI) without locking or disconnecting.
 
-They stay off when the mouse or keyboard is used. Run screen-off again (best from
-a hotkey), or press Ctrl+C where it is running, to power them back on. While they
-are off, the session's idle timer is inhibited so the automatic screen lock can't
-kick in.
+They stay off when the mouse or keyboard is used, until the wake combo is pressed
+(Ctrl+Alt+O unless changed with "screen-off combo listen"). Running screen-off again,
+or Ctrl+C where it is running, also powers them on. While they are off, the
+session's idle timer is inhibited so the automatic screen lock can't kick in.
 
 Needs ddcutil and /etc/udev/rules.d/60-screen-off-ddc.rules.
 """
@@ -13,6 +13,7 @@ import ctypes
 import fcntl
 import glob
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -27,6 +28,18 @@ from gi.repository import Gio, GLib
 INHIBIT_IDLE = 8
 POWER_ON, POWER_OFF = 1, 4
 BUTTON_CHECK_SECONDS = 10
+LISTEN_SECONDS = 30
+DEFAULT_COMBO = "ctrl+alt+o"
+CONFIG = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"),
+                      "screen-off", "combo")
+MODIFIERS = {
+    "ctrl": ("Control_L", "Control_R"),
+    "alt": ("Alt_L", "Alt_R"),
+    "shift": ("Shift_L", "Shift_R"),
+    "super": ("Super_L", "Super_R"),
+}
+KEY_ALIASES = {"enter": "Return", "esc": "Escape", "del": "Delete",
+               "pageup": "Page_Up", "pagedown": "Page_Down"}
 
 
 class XScreenSaverInfo(ctypes.Structure):
@@ -56,6 +69,146 @@ class IdleTimer:
         if not self.xss.XScreenSaverQueryInfo(self.display, self.root, ctypes.byref(self.info)):
             sys.exit("screen-off: cannot read the idle time")
         return self.info.idle
+
+
+class Keyboard:
+    """Reads the keys being held, whatever app has focus, and watches for one
+    combo such as ctrl+alt+o."""
+
+    def __init__(self, combo=None):
+        self.x11 = ctypes.CDLL("libX11.so.6")
+        self.x11.XOpenDisplay.restype = ctypes.c_void_p
+        self.x11.XStringToKeysym.argtypes = [ctypes.c_char_p]
+        self.x11.XStringToKeysym.restype = ctypes.c_ulong
+        self.x11.XKeysymToKeycode.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+        self.x11.XKeysymToKeycode.restype = ctypes.c_ubyte
+        self.x11.XQueryKeymap.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
+        self.display = self.x11.XOpenDisplay(None)
+        if not self.display:
+            sys.exit("screen-off: cannot reach the X display")
+
+        self.modifiers = {m: [c for c in map(self.keycode, names) if c]
+                          for m, names in MODIFIERS.items()}
+        if combo:
+            self.set_combo(combo)
+
+    def set_combo(self, combo):
+        parts = [p.strip() for p in combo.split("+")]
+        self.wanted = {p.lower() for p in parts if p.lower() in MODIFIERS}
+        keys = [p for p in parts if p.lower() not in MODIFIERS]
+        if not self.wanted or len(keys) != 1:
+            raise ValueError("use one or more of ctrl, alt, shift, super plus one key, "
+                             "e.g. ctrl+alt+o")
+        if {"ctrl", "alt"} <= self.wanted and (
+                re.fullmatch(r"f([1-9]|1[0-2])", keys[0].lower())
+                or keys[0].lower() in ("del", "delete", "backspace")):
+            raise ValueError(f"{combo} is reserved by the system")
+        name = KEY_ALIASES.get(keys[0].lower(), keys[0])
+        names = (name.lower(), name, "_".join(w.capitalize() for w in name.split("_")))
+        self.key = next(filter(None, map(self.keycode, names)), 0)
+        if not self.key:
+            raise ValueError(f"no key called '{keys[0]}' on this keyboard")
+
+    def keycode(self, name):
+        keysym = self.x11.XStringToKeysym(name.encode())
+        return self.x11.XKeysymToKeycode(self.display, keysym) if keysym else 0
+
+    def keys_down(self):
+        """The modifiers being held, and the keycodes of all other held keys."""
+        state = ctypes.create_string_buffer(32)
+        self.x11.XQueryKeymap(self.display, state)
+        down = {c for c in range(8, 256) if state.raw[c // 8] >> (c % 8) & 1}
+        held = {m for m, codes in self.modifiers.items() if down.intersection(codes)}
+        return held, down.difference(*self.modifiers.values())
+
+    def combo_pressed(self):
+        """True if the key is down with exactly the wanted modifiers."""
+        held, keys = self.keys_down()
+        return self.key in keys and held == self.wanted
+
+    def key_name(self, code):
+        self.x11.XkbKeycodeToKeysym.argtypes = [
+            ctypes.c_void_p, ctypes.c_ubyte, ctypes.c_uint, ctypes.c_uint]
+        self.x11.XkbKeycodeToKeysym.restype = ctypes.c_ulong
+        self.x11.XKeysymToString.argtypes = [ctypes.c_ulong]
+        self.x11.XKeysymToString.restype = ctypes.c_char_p
+        name = self.x11.XKeysymToString(
+            self.x11.XkbKeycodeToKeysym(self.display, code, 0, 0))
+        name = name.decode() if name else None
+        return {"Prior": "Page_Up", "Next": "Page_Down"}.get(name, name)
+
+    def grab(self):
+        """Keep key presses from reaching other apps until this program exits."""
+        self.x11.XDefaultRootWindow.argtypes = [ctypes.c_void_p]
+        self.x11.XDefaultRootWindow.restype = ctypes.c_ulong
+        self.x11.XGrabKeyboard.argtypes = [
+            ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int, ctypes.c_int,
+            ctypes.c_int, ctypes.c_ulong]
+        self.x11.XSync.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        ok = self.x11.XGrabKeyboard(self.display, self.x11.XDefaultRootWindow(self.display),
+                                    0, 1, 1, 0) == 0
+        self.x11.XSync(self.display, 1)
+        return ok
+
+    def wait_released(self, seconds):
+        end = time.monotonic() + seconds
+        while any(self.keys_down()) and time.monotonic() < end:
+            time.sleep(0.02)
+
+
+def load_combo():
+    try:
+        with open(CONFIG) as f:
+            return f.read().strip() or DEFAULT_COMBO
+    except FileNotFoundError:
+        return DEFAULT_COMBO
+
+
+def save_combo(combo):
+    combo = combo.replace(" ", "")
+    try:
+        Keyboard(combo)
+    except ValueError as e:
+        sys.exit(f"screen-off: {e}")
+    os.makedirs(os.path.dirname(CONFIG), exist_ok=True)
+    with open(CONFIG, "w") as f:
+        f.write(combo + "\n")
+
+
+def listen_for_combo():
+    """Let the user press the combo they want, and save it."""
+    keyboard = Keyboard()
+    keyboard.wait_released(3)  # the Enter that started this command
+    if not keyboard.grab():
+        print("screen-off: another program is holding the keyboard, so it may also "
+              "react to these keys", file=sys.stderr)
+    print("Press the key combo you want (Esc to cancel)...", flush=True)
+    end = time.monotonic() + LISTEN_SECONDS
+    while time.monotonic() < end:
+        time.sleep(0.02)
+        keyboard.x11.XSync(keyboard.display, 1)
+        held, keys = keyboard.keys_down()
+        names = {c: keyboard.key_name(c) for c in keys}
+        names = {c: n for c, n in names.items() if n and not n.startswith("ISO_")}
+        if not names:
+            continue
+        code, name = min(names.items())
+        if name == "Escape" and not held:
+            keyboard.wait_released(3)
+            sys.exit(f"Cancelled. Wake combo is still: {load_combo()}")
+        combo = "+".join([m for m in MODIFIERS if m in held] + [name])
+        try:
+            keyboard.set_combo(combo)
+            if keyboard.key != code:
+                raise ValueError(f"the {name} key can't be used on this keyboard")
+        except ValueError as e:
+            print(f"  {combo}: {e}. Try again.", flush=True)
+            keyboard.wait_released(3)
+            continue
+        save_combo(combo)
+        keyboard.wait_released(3)
+        return
+    sys.exit(f"No combo pressed. Wake combo is still: {load_combo()}")
 
 
 def find_monitors():
@@ -126,13 +279,13 @@ def list_monitors(monitors):
         print(f"{name:<{widths[0]}}  {model:<{widths[1]}}  {state}")
 
 
-def delay_or_list(text):
-    if text == "list":
+def delay_or_command(text):
+    if text in ("list", "combo"):
         return text
     try:
         return float(text)
     except ValueError:
-        raise argparse.ArgumentTypeError(f"'{text}' is not a number of seconds or 'list'")
+        raise argparse.ArgumentTypeError(f"'{text}' is not a number of seconds, 'list' or 'combo'")
 
 
 def take_lock():
@@ -160,34 +313,60 @@ def is_off(bus):
     return not (r and f"sl=0x{POWER_ON:02x}" in r.stdout)
 
 
-def wait_until_wanted(monitors, idle):
-    """Return on input (if idle is given) or once every monitor is on again."""
+def wait_until_wanted(monitors, keyboard, idle):
+    """Return on the wake combo, on any input if idle is given, or once every
+    monitor is on again."""
     last = idle.ms() if idle else 0
+    released = False  # the combo must be let go once before it counts
     next_check = time.monotonic() + BUTTON_CHECK_SECONDS
-    while True:
-        time.sleep(0.2)
-        if idle:
-            now = idle.ms()
-            if now < last:
+    check = None
+    # Monitors answer slowly, so ask in the background: no key press is missed.
+    with ThreadPoolExecutor(1) as pool:
+        while True:
+            time.sleep(0.03)
+            pressed = keyboard.combo_pressed()
+            if pressed and released:
                 return
-            last = now
-        if time.monotonic() >= next_check:
-            if not any([is_off(bus) for bus in monitors.values()]):
-                return
-            next_check = time.monotonic() + BUTTON_CHECK_SECONDS
+            released = released or not pressed
+            if idle:
+                now = idle.ms()
+                if now < last:
+                    return
+                last = now
+            if check and check.done():
+                if not check.result():
+                    return
+                check = None
+                next_check = time.monotonic() + BUTTON_CHECK_SECONDS
+            elif not check and time.monotonic() >= next_check:
+                check = pool.submit(lambda: any([is_off(b) for b in monitors.values()]))
 
 
 def main():
     p = argparse.ArgumentParser(description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("delay", nargs="?", type=delay_or_list, default=1.0, metavar="DELAY|list",
-                   help="seconds to wait first (default 1), or 'list' to show the monitors")
+    p.add_argument("delay", nargs="?", type=delay_or_command, default=1.0,
+                   metavar="DELAY|list|combo",
+                   help="seconds to wait first (default 1), 'list' to show the monitors, "
+                        "or 'combo' to show or set the wake combo")
+    p.add_argument("keys", nargs="?", metavar="KEYS",
+                   help="with 'combo': 'listen' to press the new combo, or type it, "
+                        "e.g. ctrl+alt+o")
     p.add_argument("-m", "--monitor", action="append",
                    help="only this monitor, e.g. DP-2 (repeatable)")
     p.add_argument("-w", "--wake-on-input", action="store_true",
                    help="also power on at any key press or mouse movement")
     p.add_argument("--on", action="store_true", help="just power the monitors on")
     args = p.parse_args()
+    if args.keys and args.delay != "combo":
+        p.error(f"unexpected '{args.keys}'")
+    if args.delay == "combo":
+        if args.keys == "listen":
+            listen_for_combo()
+        elif args.keys:
+            save_combo(args.keys)
+        print(f"Wake combo: {load_combo()}")
+        return
     if args.delay != "list" and not 0 <= args.delay <= 3600:
         p.error("delay must be from 0 to 3600 seconds")
 
@@ -208,6 +387,11 @@ def main():
     if args.on:
         sys.exit(0 if all(set_all(monitors, POWER_ON)) else 1)
 
+    try:
+        keyboard = Keyboard(load_combo())
+    except ValueError as e:
+        sys.exit(f"screen-off: wake combo in {CONFIG}: {e}")
+
     # The inhibitor lasts as long as this D-Bus connection, so it is always
     # released when the script ends, even if it is killed.
     bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
@@ -227,7 +411,7 @@ def main():
     try:
         if not any(set_all(monitors, POWER_OFF)):
             sys.exit(1)
-        wait_until_wanted(monitors, idle)
+        wait_until_wanted(monitors, keyboard, idle)
     finally:
         # Nothing may interrupt turning the monitors back on.
         for s in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):

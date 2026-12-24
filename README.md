@@ -1,8 +1,8 @@
 # ScreenOff
 
 Power off your monitors from Linux without locking the session or disconnecting
-the displays. They stay off when you touch the mouse or keyboard; run
-`screen-off` again to turn them back on.
+the displays. They stay off when you touch the mouse or keyboard, until
+you press the wake combo: Ctrl+Alt+O, or one you choose.
 
 It sends the power command to the monitor itself (DDC/CI, through `ddcutil`),
 rather than only cutting the video signal as `xset dpms force off` does.
@@ -35,10 +35,13 @@ and add a udev rule that lets the logged-in user control the monitors.
 ## Use
 
 ```
-screen-off              # all monitors off after 1 second; run again to turn on
+screen-off              # all monitors off after 1 second
 screen-off 5            # wait 5 seconds first
 screen-off list         # show the monitors: name, model, on or off
 screen-off -m DP-2      # only one monitor, by its name from the list
+screen-off combo        # show the wake combo
+screen-off combo listen # change it by pressing the keys you want
+screen-off combo ctrl+shift+f9   # or by typing it
 screen-off -w           # also turn on at any key press or mouse movement
 screen-off --on         # turn the monitors back on
 ```
@@ -46,14 +49,17 @@ screen-off --on         # turn the monitors back on
 Try one monitor first with `-m`, so you still have a working screen if it does
 not wake. If a monitor stays dark, press its power button.
 
-A hotkey is the easiest way to turn the monitors back on, since you can't see the
-screen. Add a custom keyboard shortcut that runs
-`/home/YOUR_USER/.local/bin/screen-off`; the same keys then switch them off and on.
-If you started it in a terminal, Ctrl+C there also turns them on.
+A combo is one or more of `ctrl`, `alt`, `shift` and `super`, plus one key. It has
+to match exactly: extra modifiers don't count. It is saved in
+`~/.config/screen-off/combo`. The app in focus receives the combo too, so pick one
+your apps don't use.
+
+Running `screen-off` again, or Ctrl+C in the terminal where it is running, also
+turns the monitors on.
 
 ## Uninstall
 
 ```
-rm ~/.local/bin/screen-off
+rm -rf ~/.local/bin/screen-off ~/.config/screen-off
 sudo rm /etc/udev/rules.d/60-screen-off-ddc.rules /etc/modules-load.d/screen-off.conf
 ```
