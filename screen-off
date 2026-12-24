@@ -97,6 +97,44 @@ def set_all(monitors, value):
         return list(pool.map(lambda m: set_power(m, value), monitors.items()))
 
 
+def model_name(monitor):
+    """Model from the monitor's EDID, or '-' if it doesn't give one."""
+    for path in glob.glob("/sys/class/drm/card*-*"):
+        if os.path.basename(path).split("-", 1)[1].replace("-A-", "-") == monitor:
+            with open(path + "/edid", "rb") as f:
+                edid = f.read(128)
+            for i in range(54, 126, 18):  # the four 18-byte descriptors
+                if edid[i:i + 4] == b"\0\0\0\xfc":
+                    return edid[i + 5:i + 18].decode("ascii", "replace").strip() or "-"
+    return "-"
+
+
+def list_monitors(monitors):
+    def power(bus):
+        r = ddc(bus, "getvcp", "d6")
+        if not r or "sl=0x" not in r.stdout:
+            return "unknown (no reply to power commands)"
+        return "on" if f"sl=0x{POWER_ON:02x}" in r.stdout else "off"
+
+    names = sorted(monitors)
+    with ThreadPoolExecutor(len(names)) as pool:
+        states = list(pool.map(lambda n: power(monitors[n]), names))
+    rows = [("NAME", "MODEL", "POWER")]
+    rows += [(n, model_name(n), state) for n, state in zip(names, states)]
+    widths = [max(len(row[i]) for row in rows) for i in range(2)]
+    for name, model, state in rows:
+        print(f"{name:<{widths[0]}}  {model:<{widths[1]}}  {state}")
+
+
+def delay_or_list(text):
+    if text == "list":
+        return text
+    try:
+        return float(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"'{text}' is not a number of seconds or 'list'")
+
+
 def take_lock():
     """Return (lock file, None), or (None, pid) if screen-off is already running."""
     path = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or os.path.expanduser("~"),
@@ -142,15 +180,15 @@ def wait_until_wanted(monitors, idle):
 def main():
     p = argparse.ArgumentParser(description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("delay", nargs="?", type=float, default=1.0,
-                   help="seconds to wait first (default 1)")
+    p.add_argument("delay", nargs="?", type=delay_or_list, default=1.0, metavar="DELAY|list",
+                   help="seconds to wait first (default 1), or 'list' to show the monitors")
     p.add_argument("-m", "--monitor", action="append",
                    help="only this monitor, e.g. DP-2 (repeatable)")
     p.add_argument("-w", "--wake-on-input", action="store_true",
                    help="also power on at any key press or mouse movement")
     p.add_argument("--on", action="store_true", help="just power the monitors on")
     args = p.parse_args()
-    if not 0 <= args.delay <= 3600:
+    if args.delay != "list" and not 0 <= args.delay <= 3600:
         p.error("delay must be from 0 to 3600 seconds")
 
     monitors = find_monitors()
@@ -161,6 +199,8 @@ def main():
         monitors = {m: monitors[m] for m in args.monitor}
     if not monitors:
         sys.exit("screen-off: no connected monitor found")
+    if args.delay == "list":
+        return list_monitors(monitors)
     lock, running = take_lock()
     if running:
         os.kill(running, signal.SIGTERM)  # it powers its monitors on and exits

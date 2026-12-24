@@ -37,7 +37,8 @@ and add a udev rule that lets the logged-in user control the monitors.
 ```
 screen-off              # all monitors off after 1 second; run again to turn on
 screen-off 5            # wait 5 seconds first
-screen-off -m DP-2      # only one monitor (names as shown by xrandr)
+screen-off list         # show the monitors: name, model, on or off
+screen-off -m DP-2      # only one monitor, by its name from the list
 screen-off -w           # also turn on at any key press or mouse movement
 screen-off --on         # turn the monitors back on
 ```
