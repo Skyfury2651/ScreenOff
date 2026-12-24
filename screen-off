@@ -29,7 +29,7 @@ import gi
 gi.require_version("Gio", "2.0")
 from gi.repository import Gio, GLib
 
-VERSION = "1.0.0"  # a release is this number, tagged on GitHub as v1.0.0
+VERSION = "1.1.0"  # a release is this number, tagged on GitHub as v1.1.0
 TAGS = "https://api.github.com/repos/Skyfury2651/ScreenOff/tags?per_page=100"
 ARCHIVE = "https://github.com/Skyfury2651/ScreenOff/archive/refs/tags/v{}.tar.gz"
 INHIBIT_IDLE = 8
@@ -297,8 +297,8 @@ def latest_version():
     return ".".join(map(str, max(filter(None, versions))))
 
 
-def upgrade(wanted=None):
-    """Install the latest release from GitHub, or the wanted version."""
+def install(wanted=None):
+    """Install the wanted version from GitHub, or the latest release if None."""
     me = os.path.realpath(__file__)
     if os.path.exists(os.path.join(os.path.dirname(me), ".git")):
         sys.exit("screen-off: this copy is in a git folder; run 'git pull' and ./install.sh there")
@@ -324,18 +324,18 @@ def upgrade(wanted=None):
         except (OSError, tarfile.TarError, IndexError) as e:
             sys.exit(f"screen-off: could not download version {target}: {e}")
         if subprocess.run(["bash", installer]).returncode:
-            sys.exit("screen-off: the upgrade failed")
+            sys.exit("screen-off: the installation failed")
         print(f"Changed from {VERSION} to {target}.")
 
 
 def delay_or_command(text):
-    if text in ("list", "combo", "upgrade", "version"):
+    if text in ("list", "combo", "upgrade", "install", "version"):
         return text
     try:
         return float(text)
     except ValueError:
         raise argparse.ArgumentTypeError(f"'{text}' is not a number of seconds, 'list', 'combo', "
-                                         "'upgrade' or 'version'")
+                                         "'upgrade', 'install' or 'version'")
 
 
 def take_lock():
@@ -396,14 +396,15 @@ def main():
     p = argparse.ArgumentParser(description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("delay", nargs="?", type=delay_or_command, default=1.0,
-                   metavar="DELAY|list|combo|upgrade|version",
+                   metavar="DELAY|list|combo|upgrade|install|version",
                    help="seconds to wait first (default 1), 'list' to show the monitors, "
                         "'combo' to show or set the wake combo, 'upgrade' to get the "
-                        "latest version, or 'version' to show this one")
+                        "latest version, 'install' to get a specific one, or 'version' "
+                        "to show this one")
     p.add_argument("keys", nargs="?", metavar="KEYS|VERSION",
                    help="with 'combo': 'listen' to press the new combo, or type it, "
-                        "e.g. ctrl+alt+o; with 'upgrade': a version to install instead "
-                        "of the latest, e.g. 1.0.0")
+                        "e.g. ctrl+alt+o; with 'install': the version, newer or older, "
+                        "e.g. 1.0.0")
     p.add_argument("-m", "--monitor", action="append",
                    help="only this monitor, e.g. DP-2 (repeatable)")
     p.add_argument("-w", "--wake-on-input", action="store_true",
@@ -411,7 +412,12 @@ def main():
     p.add_argument("--version", action="version", version=f"screen-off {VERSION}")
     p.add_argument("--on", action="store_true", help="just power the monitors on")
     args = p.parse_args()
-    if args.keys and args.delay not in ("combo", "upgrade"):
+    if args.delay == "upgrade" and args.keys:
+        p.error(f"upgrade always gets the latest version; use: screen-off install {args.keys}")
+    if args.delay == "install" and not args.keys:
+        p.error("say which version, e.g. screen-off install 1.0.0 "
+                "(for the latest: screen-off upgrade)")
+    if args.keys and args.delay not in ("combo", "install"):
         p.error(f"unexpected '{args.keys}'")
     if args.delay == "combo":
         if args.keys == "listen":
@@ -420,8 +426,8 @@ def main():
             save_combo(args.keys)
         print(f"Wake combo: {load_combo()}")
         return
-    if args.delay == "upgrade":
-        return upgrade(args.keys)
+    if args.delay in ("upgrade", "install"):
+        return install(args.keys)
     if args.delay == "version":
         print(f"screen-off {VERSION}")
         return

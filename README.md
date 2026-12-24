@@ -17,7 +17,14 @@ rather than only cutting the video signal as `xset dpms force off` does.
 - A monitor that supports DDC/CI power control. Some have to have DDC/CI enabled
   in their own menu, and some only wake with their power button.
 
-Developed on Cinnamon with two AOC 24B2XH monitors. Other setups are untested.
+## Tested monitors
+
+| Monitor | Graphics | Desktop | Result |
+| --- | --- | --- | --- |
+| AOC 24B2W1G5 | Intel | Cinnamon (X11) | Works |
+
+Other models might not work: each monitor decides which power commands it accepts
+and whether it can be woken again. See [Contributing](#contributing) to add yours.
 
 ## Install
 
@@ -43,8 +50,11 @@ cd ScreenOff
 ```
 screen-off version         # show the installed version
 screen-off upgrade         # get the latest release
-screen-off upgrade 1.0.0   # or a specific one, also an older one
+screen-off install 1.0.0   # get a specific version, newer or older
 ```
+
+Version 1.0.0 has no `install` command; from there, use `screen-off upgrade` to
+return to the latest.
 
 Your wake combo is kept. [CHANGELOG.md](CHANGELOG.md) lists what changed. Versions
 from before this command existed need the curl line above once.
@@ -73,6 +83,19 @@ your apps don't use.
 
 Running `screen-off` again, or Ctrl+C in the terminal where it is running, also
 turns the monitors on.
+
+## Contributing
+
+Everyone is welcome to open a pull request, for fixes, features or a monitor you
+have tested. A model that does not work is just as useful to know about.
+
+To add your monitor:
+
+1. Run `screen-off list` to see its name and model.
+2. Run `screen-off -m NAME`, check that it goes dark, and wake it with your combo.
+3. Add a row to [Tested monitors](#tested-monitors) with the result, such as
+   "Works" or "Turns off, but only wakes with its power button", and open a pull
+   request.
 
 ## Uninstall
 
