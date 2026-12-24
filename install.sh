@@ -1,9 +1,11 @@
 #!/bin/bash
 # Installs or upgrades screen-off for the current user (Ubuntu, Debian, Linux Mint).
 #   curl -fsSL https://raw.githubusercontent.com/Skyfury2651/ScreenOff/main/install.sh | bash
+# Add "-s -- 1.0.0" after bash to install that version instead of the latest.
 set -euo pipefail
 
-ARCHIVE=https://github.com/Skyfury2651/ScreenOff/archive/refs/heads/main.tar.gz
+TAGS='https://api.github.com/repos/Skyfury2651/ScreenOff/tags?per_page=100'
+ARCHIVE=https://github.com/Skyfury2651/ScreenOff/archive/refs/tags
 PACKAGES=(ddcutil python3-gi gir1.2-glib-2.0 libx11-6 libxss1 x11-xserver-utils)
 RULE=/etc/udev/rules.d/60-screen-off-ddc.rules
 MODULE=/etc/modules-load.d/screen-off.conf
@@ -24,10 +26,20 @@ main() {
     local src
     src=$(dirname "$(readlink -f "${BASH_SOURCE[0]:-/nonexistent}")")
     if [ ! -f "${BASH_SOURCE[0]:-}" ] || [ ! -f "$src/screen-off" ]; then
+        local version=${1:-}
+        version=${version#v}
+        if [ -z "$version" ]; then
+            version=$(curl -fsSL "$TAGS" | grep -oE '"name": *"v[0-9]+\.[0-9]+\.[0-9]+"' |
+                grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | sort -V | tail -n 1) || true
+            if [ -z "$version" ]; then
+                echo "Could not look up the latest version on GitHub. Try again later." >&2
+                exit 1
+            fi
+        fi
         tmp=$(mktemp -d)
         trap 'rm -rf "$tmp"' EXIT
-        echo "Downloading screen-off..."
-        curl -fsSL "$ARCHIVE" -o "$tmp/archive.tar.gz"
+        echo "Downloading screen-off $version..."
+        curl -fsSL "$ARCHIVE/v$version.tar.gz" -o "$tmp/archive.tar.gz"
         tar -xzf "$tmp/archive.tar.gz" -C "$tmp" --strip-components=1
         src=$tmp
     fi

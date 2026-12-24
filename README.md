@@ -41,10 +41,12 @@ cd ScreenOff
 ## Upgrade
 
 ```
-screen-off upgrade
+screen-off version         # show the installed version
+screen-off upgrade         # get the latest release
+screen-off upgrade 1.0.0   # or a specific one, also an older one
 ```
 
-This installs the latest version from GitHub and keeps your wake combo. Versions
+Your wake combo is kept. [CHANGELOG.md](CHANGELOG.md) lists what changed. Versions
 from before this command existed need the curl line above once.
 
 ## Use
